@@ -34,9 +34,6 @@ class ScanResult {
   /// Time when status changed to scanning
   DateTime? _startTime;
 
-  /// Time when status changed to finished
-  DateTime? _finishTime;
-
   /// Current status
   ScanStatuses _status = ScanStatuses.unknown;
 
@@ -108,8 +105,7 @@ class ScanResult {
       if (_startTime == null) {
         _elapsed = -1;
       } else {
-        _finishTime = DateTime.now();
-        _elapsed = _finishTime!.difference(_startTime!).inMilliseconds;
+        _elapsed = DateTime.now().difference(_startTime!).inMilliseconds;
       }
     }
   }
@@ -123,7 +119,7 @@ class ScanResult {
   int get elapsed {
     if (_elapsed != null) {
       return _elapsed!;
-    } else if (_startTime == null || _finishTime == null) {
+    } else if (_startTime == null) {
       return -1;
     } else {
       return DateTime.now().difference(_startTime!).inMilliseconds;

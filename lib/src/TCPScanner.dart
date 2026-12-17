@@ -20,7 +20,7 @@ class TCPScanner {
   ScanResult _scanResult = ScanResult();
 
   /// Connection timeout. If the port doesn't receive an answer during this period it will be marked as unreachable.
-  Duration _connectTimeout = Duration(microseconds: 100);
+  Duration _connectTimeout = Duration(milliseconds: 100);
 
   /// Shuffle each scan
   late bool _shuffle;
@@ -52,6 +52,15 @@ class TCPScanner {
 
   /// All arguments constructor
   TCPScanner.build(String host, List<int> ports, int timeout, bool shuffle, int isolates, Duration updateInterval) {
+    if (ports.isEmpty) {
+      throw ArgumentError('Ports list is empty');
+    }
+    if (isolates < 1) {
+      throw ArgumentError.value(isolates, 'isolates', "'isolates' should be a positive number");
+    }
+    if (ports.any((port) => port <= 0 || port > 65535)) {
+      throw ArgumentError('Some port is out of range 1-65535');
+    }
     _host = host;
     _ports = ports;
     _connectTimeout = Duration(milliseconds: timeout);
@@ -99,11 +108,10 @@ class TCPScanner {
     for (var portsList in isolatePorts) {
       var completer = Completer();
       var receivePort = ReceivePort();
+      var errorPort = ReceivePort();
       var isolateScanResult = ScanResult(host: _host, ports: portsList, status: ScanStatuses.scanning);
       completers.add(completer);
       _isolateScanResults.add(isolateScanResult);
-      await Isolate.spawn(_isolateScan,
-          IsolateArguments(receivePort.sendPort, _host, portsList, _connectTimeout, updateInterval: _updateInterval));
       receivePort.listen((result) {
         // When response received add information to scanResult
         isolateScanResult.scanned = result.scanned;
@@ -112,9 +120,19 @@ class TCPScanner {
         isolateScanResult.status = result.status;
         if (result.status == ScanStatuses.finished) {
           receivePort.close();
-          completer.complete(result);
+          errorPort.close();
+          if (!completer.isCompleted) completer.complete(result);
         }
       });
+      // Complete with an error if the isolate dies unexpectedly to avoid hanging forever
+      errorPort.listen((message) {
+        receivePort.close();
+        errorPort.close();
+        if (!completer.isCompleted) completer.completeError(message);
+      });
+      await Isolate.spawn(_isolateScan,
+          IsolateArguments(receivePort.sendPort, _host, portsList, _connectTimeout, updateInterval: _updateInterval),
+          onError: errorPort.sendPort);
     }
     // Wait until all isolates finished
     await Future.wait(completers.map((completer) => completer.future));
@@ -147,30 +165,31 @@ class TCPScanner {
   /// Isolated port scanner
   static void _isolateScan(IsolateArguments arguments) async {
     var scanResult = ScanResult(host: arguments.host, ports: arguments.ports, status: ScanStatuses.scanning);
-    Socket? connection;
     var timer = Timer.periodic(arguments.updateInterval, (timer) {
       arguments.sendPort.send(scanResult);
     });
-    for (int port in arguments.ports) {
-      if (port <= 0 || port > 65536) {
-        scanResult.status = ScanStatuses.finished;
-        arguments.sendPort.send(scanResult);
-        timer.cancel();
-        throw Exception('Invalid port: $port');
-      } else {
-        try {
-          connection = await Socket.connect(arguments.host, port, timeout: arguments.timeout);
-          await connection.close();
-          scanResult.addOpen(port);
-        } catch (e) {
-          scanResult.addClosed(port);
-        } finally {
-          scanResult.addScanned(port);
+    try {
+      for (int port in arguments.ports) {
+        if (port <= 0 || port > 65535) {
+          throw ArgumentError('Invalid port: $port');
+        } else {
+          Socket? connection;
+          try {
+            connection = await Socket.connect(arguments.host, port, timeout: arguments.timeout);
+            connection.destroy();
+            scanResult.addOpen(port);
+          } catch (e) {
+            scanResult.addClosed(port);
+          } finally {
+            scanResult.addScanned(port);
+          }
         }
       }
+    } finally {
+      // Always send the final report even if the isolate failed before finishing
+      scanResult.status = ScanStatuses.finished;
+      timer.cancel();
+      arguments.sendPort.send(scanResult);
     }
-    scanResult.status = ScanStatuses.finished;
-    arguments.sendPort.send(scanResult);
-    timer.cancel();
   }
 }
